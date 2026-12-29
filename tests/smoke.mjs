@@ -135,6 +135,49 @@ assert.equal(interactionPack.ok(), true, 'interaction pack should be served');
 const mirror = await page.request.get(`${base}/assets/renderers/mirror.js`);
 assert.equal(mirror.ok(), true, 'mirror renderer should be served');
 
+// Keep unrelated apps' data intact when this PWA updates on a shared Pages origin.
+const context = await browser.newContext();
+try {
+  const probe = await context.newPage();
+  await probe.goto(`${base}/index.html`);
+  await probe.evaluate(async () => {
+    const other = await caches.open('another-project-v1');
+    await other.put('./assets/icon.svg', new Response('unrelated cache entry'));
+    await caches.open('persona-test-v0');
+    await caches.open('persona-test-v0-preview');
+    await navigator.serviceWorker.register('./sw.js');
+    await navigator.serviceWorker.ready;
+  });
+  await probe.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const state = await probe.evaluate(async () => {
+    const keys = await caches.keys();
+    return {
+      old: keys.includes('persona-test-v0'),
+      preview: keys.includes('persona-test-v0-preview'),
+      other: keys.includes('another-project-v1'),
+      icon: await (await fetch('./assets/icon.svg')).text()
+    };
+  });
+  assert.equal(state.old, false, 'remove only retired Persona Test caches');
+  assert.ok(state.preview && state.other, 'other apps must keep their caches');
+  assert.match(state.icon, /<svg/, 'do not read a different app’s cache');
+
+  const sharedLink = `${base}/play.html?test=sync&challenge=010101`;
+  await probe.goto(sharedLink);
+  await probe.waitForFunction(() => window.__PERSONA_READY__ === true);
+  await context.setOffline(true);
+  const offline = await probe.goto(sharedLink);
+  assert.ok(offline?.fromServiceWorker(), 'offline invitations still open the cached shell');
+  await probe.waitForFunction(() => window.__PERSONA_READY__ === true);
+  const keys = await probe.evaluate(async () => {
+    const cache = (await caches.keys()).find(key => /^persona-test-v\d+$/.test(key));
+    return (await (await caches.open(cache)).keys()).map(request => request.url);
+  });
+  assert.ok(!keys.some(url => url.includes('challenge=')), 'do not persist invitation parameters');
+} finally {
+  await context.close();
+}
+
 await browser.close();
 if (runtimeErrors.length) throw new Error(`Browser runtime errors:\n${runtimeErrors.join('\n')}`);
 console.log('Browser smoke tests passed.');

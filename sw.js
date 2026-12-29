@@ -1,4 +1,4 @@
-const CACHE = 'persona-test-v7';
+const CACHE = 'persona-test-v8';
 const APP_SHELL = [
   './',
   './index.html',
@@ -36,42 +36,44 @@ self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting()));
 });
 
+// Cache Storage is shared by all projects on this origin.
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    const old = keys.filter((key) => /^persona-test-v\d+$/.test(key) && key !== CACHE);
+    await Promise.all(old.map((key) => caches.delete(key)));
+    await self.clients.claim();
+  })());
 });
 
-self.addEventListener('fetch', (event) => {
-  const request = event.request;
-  if (request.method !== 'GET') return;
-  const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
+async function serve(request) {
+  const cache = await caches.open(CACHE).catch(() => null);
+  if (!cache) return fetch(request);
 
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, clone));
-          return response;
-        })
-        .catch(async () => (await caches.match(request)) || (await caches.match('./play.html')) || (await caches.match('./index.html')))
-    );
-    return;
+  const navigation = request.mode === 'navigate';
+  if (!navigation) {
+    const cached = await cache.match(request);
+    if (cached) return cached;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (response.ok) {
-          const clone = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(request, clone));
-        }
-        return response;
-      });
-    })
-  );
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (error) {
+    if (!navigation) throw error;
+    // Queries select a test or carry a challenge. Only the HTML shell is shared.
+    return (await cache.match(request, { ignoreSearch: true })) ||
+      (await cache.match('./play.html')) || (await cache.match('./index.html')) || Response.error();
+  }
+
+  if (response.ok && response.type === 'basic' && !response.redirected && !new URL(request.url).search) {
+    await cache.put(request, response.clone()).catch(() => {});
+  }
+  return response;
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET' || !request.url.startsWith(self.registration.scope)) return;
+  event.respondWith(serve(request));
 });

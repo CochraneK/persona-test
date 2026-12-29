@@ -83,7 +83,7 @@ if (!play.includes('26 个轻量')) errors.push('play page count is stale');
 if (!index.includes('26 个测验')) errors.push('homepage count is stale');
 if (!manifest.includes('"display": "standalone"')) errors.push('manifest is not installable standalone metadata');
 if (!manifest.includes('26 个轻量')) errors.push('manifest description is stale');
-if (!serviceWorker.includes("const CACHE = 'persona-test-v7'")) errors.push('service worker cache version marker missing');
+if (!/^const CACHE = 'persona-test-v\d+';/m.test(serviceWorker)) errors.push('service worker cache version marker missing');
 for (const cached of [
   './assets/home.js','./assets/home.css','./assets/growth.css','./assets/core/history.js',
   './assets/data/content-pack.js','./assets/data/interaction-pack.js','./assets/content-pack.css','./assets/interaction-pack.css',
